@@ -67,3 +67,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+if __name__ == "__main__":
+    url = f"https://botapi.rubika.ir/v3/{TOKEN}/getMe"
+    response = requests.post(url, timeout=30)
+    print(response.text)
