@@ -10,7 +10,6 @@ on:
 permissions:
   contents: write
 
-# جلوگیری از اجرای هم‌زمان
 concurrency:
   group: kafinet-traffic-news
   cancel-in-progress: false
@@ -46,9 +45,30 @@ jobs:
 
           git add published.json
 
-          if ! git diff --cached --quiet; then
-            git commit -m "Update published news"
+          if git diff --cached --quiet; then
+            echo "تغییری برای ذخیره وجود ندارد."
+            exit 0
           fi
 
-          git pull --rebase origin main
-          git push origin main
+          git commit -m "Update published news"
+
+          for attempt in 1 2 3 4 5; do
+            echo "تلاش شماره $attempt برای ذخیره تغییرات"
+
+            git fetch origin main
+
+            if git rebase origin/main; then
+              if git push origin HEAD:main; then
+                echo "سوابق با موفقیت ذخیره شدند."
+                exit 0
+              fi
+            else
+              echo "خطا در ادغام تغییرات."
+              git rebase --abort || true
+            fi
+
+            sleep 3
+          done
+
+          echo "ذخیره تغییرات پس از ۵ تلاش ناموفق بود."
+          exit 1
