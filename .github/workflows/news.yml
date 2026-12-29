@@ -3,11 +3,17 @@ name: Kafinet Traffic News
 
 on:
   workflow_dispatch:
+
   schedule:
     - cron: "*/15 * * * *"
 
 permissions:
   contents: write
+
+# جلوگیری از اجرای هم‌زمان
+concurrency:
+  group: kafinet-traffic-news
+  cancel-in-progress: false
 
 jobs:
   news:
@@ -16,6 +22,8 @@ jobs:
     steps:
       - name: دریافت کد
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: نصب پایتون
         uses: actions/setup-python@v6
@@ -35,6 +43,12 @@ jobs:
         run: |
           git config user.name "Kafinet Bot"
           git config user.email "bot@users.noreply.github.com"
+
           git add published.json
-          git diff --cached --quiet || git commit -m "Update published news"
-          git push
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Update published news"
+          fi
+
+          git pull --rebase origin main
+          git push origin main
