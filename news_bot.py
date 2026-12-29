@@ -11,36 +11,65 @@ import feedparser
 from pathlib import Path
 from urllib.parse import quote
 from difflib import SequenceMatcher
+from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
 
 TOKEN = os.environ["RUBIKA_TOKEN"]
 CHAT_ID = os.environ["RUBIKA_CHAT_ID"]
 
 STATE_FILE = Path("published.json")
 MAX_NEWS = 10
+MAX_AGE_DAYS = 30
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 KafinetTrafficNewsBot/2.0"
+    "User-Agent": "Mozilla/5.0 KafinetTrafficNewsBot/3.0"
 }
 
-# موضوعات جست‌وجو
+# کانال‌های عمومی و منابع خبری
+TELEGRAM_SOURCES = [
+    {
+        "username": "kamyaranmedu",
+        "name": "آموزش و پرورش کامیاران",
+        "official": True
+    },
+    {
+        "username": "ostandari_kurdestan",
+        "name": "استانداری کردستان",
+        "official": True
+    },
+    {
+        "username": "Roydad_kamyaran",
+        "name": "رویداد کامیاران",
+        "official": False
+    }
+]
+
 SEARCHES = [
-    "اخبار شهرستان کامیاران",
-    "اطلاعیه فرمانداری کامیاران",
+    "اخبار و اطلاعیه های شهرستان کامیاران",
+    "فرمانداری کامیاران اطلاعیه",
+    "تعطیلی مدارس کامیاران",
+    "آموزش و پرورش کامیاران اطلاعیه",
     "اخبار استانداری کردستان",
-    "اخبار استان کردستان ادارات",
+    "اطلاعیه ادارات استان کردستان",
     "ثبت نام آزمون استخدامی جدید",
-    "اطلاعیه سازمان سنجش ثبت نام آزمون",
+    "سازمان سنجش اطلاعیه ثبت نام آزمون",
     "تمدید مهلت ثبت نام آزمون",
     "کارت ورود به جلسه آزمون",
+    "اعلام نتایج آزمون استخدامی",
+    "ثبت نام کنکور سراسری",
+    "ثبت نام کارشناسی ارشد",
+    "ثبت نام دانشگاه فرهنگیان",
     "سامانه های خدمات الکترونیکی دولت اطلاعیه",
     "سامانه ثنا عدل ایران اطلاعیه",
     "ثبت شرکت تعاونی اتاق تعاون",
     "ثبت شرکت سهامی خاص مسئولیت محدود",
     "اطلاعیه بیمه سلامت خدمات بیمه",
-    "اطلاعیه خدمات بیمه ای تامین اجتماعی"
+    "اطلاعیه خدمات بیمه ای تامین اجتماعی",
+    "site:kam-kurd.medu.gov.ir اطلاعیه",
+    "site:sanjesh.org اطلاعیه ثبت نام",
+    "site:gov.ir اطلاعیه ثبت نام آزمون"
 ]
 
-# کلماتی که باعث حذف خبر می‌شوند
 EXCLUDE = [
     "واریز حقوق بازنشستگان",
     "حقوق بازنشستگان",
@@ -58,19 +87,54 @@ EXCLUDE = [
     "مسابقات فوتبال",
     "تصادف",
     "قتل",
-    "حوادث رانندگی"
+    "حوادث رانندگی",
+    "وام فوری",
+    "تضمینی وام",
+    "فروش وام",
+    "تبلیغات",
+    "تخفیف ویژه",
+    "نمونه ثبت نام",
+    "نمونه کار",
+    "مشتری عزیز",
+    "مشتری گرامی",
+    "جهت ثبت نام با ما تماس",
+    "برای ثبت نام پیام دهید",
+    "آیدی زیر پیام بدید",
+    "شماره تماس جهت ثبت نام",
+    "خدمات حضوری و غیرحضوری کافی نت"
 ]
+
+LOCAL_WORDS = [
+    "کامیاران", "فرمانداری کامیاران",
+    "کردستان", "استان کردستان",
+    "سنندج", "مریوان", "قروه",
+    "سقز", "بانه", "دهگلان",
+    "دیواندره", "بیجار"
+]
+
+ACTION_WORDS = [
+    "اطلاعیه", "اعلام شد", "اعلام کرد",
+    "ثبت نام", "ثبت‌نام", "مهلت",
+    "تمدید", "آغاز شد", "شروع شد",
+    "تعطیل", "غیرحضوری", "حضوری",
+    "فراخوان", "آزمون", "استخدام",
+    "کارت ورود", "اعلام نتایج",
+    "سامانه", "ابلاغیه", "بخشنامه",
+    "خدمات الکترونیکی", "قطعی آب",
+    "قطعی برق", "محدودیت", "هشدار",
+    "اطلاع رسانی", "اطلاع‌رسانی"
+]
+
 
 def normalize(text):
     text = str(text or "").lower()
-
     text = text.replace("ي", "ی")
     text = text.replace("ك", "ک")
     text = text.replace("ۀ", "ه")
-
+    text = text.replace("أ", "ا")
+    text = text.replace("إ", "ا")
     text = re.sub(r"\s+", " ", text)
     text = re.sub(r"[^\w\s]", " ", text)
-
     return text.strip()
 
 
@@ -79,7 +143,6 @@ def clean_text(text):
     text = re.sub(r"<[^>]+>", " ", text)
     text = re.sub(r"https?://\S+", "", text)
     text = re.sub(r"\s+", " ", text)
-
     return text.strip()
 
 
@@ -92,7 +155,6 @@ def load_state():
             STATE_FILE.read_text(encoding="utf-8")
         )
 
-        # سازگاری با فایل قدیمی
         if isinstance(data, list):
             return set(data), []
 
@@ -129,141 +191,119 @@ def is_duplicate(title, old_titles):
 
         if len(new_title) > 15 and len(old_title) > 15:
             similarity = SequenceMatcher(
-                None,
-                new_title,
-                old_title
+                None, new_title, old_title
             ).ratio()
 
-            if similarity >= 0.82:
+            if similarity >= 0.84:
                 return True
-
-            words1 = set(new_title.split())
-            words2 = set(old_title.split())
-
-            if words1 and words2:
-                overlap = len(words1 & words2) / min(
-                    len(words1), len(words2)
-                )
-
-                if overlap >= 0.85:
-                    return True
 
     return False
 
 
-def classify(title, summary):
-    title_text = normalize(title)
+def classify(title, summary, official=False):
     full_text = normalize(title + " " + summary)
 
-    # حذف اخبار نامرتبط
-    if any(
-        normalize(word) in title_text
-        for word in EXCLUDE
-    ):
+    # حذف تبلیغات و مطالب نامرتبط
+    if any(normalize(word) in full_text for word in EXCLUDE):
         return None, 0
 
-    # اخبار محلی
-    local_words = [
-        "کامیاران",
-        "شهرستان کامیاران",
-        "فرمانداری کامیاران",
-        "کردستان",
-        "استان کردستان",
-        "استانداری کردستان",
-        "سنندج",
-        "مریوان",
-        "قروه",
-        "سقز",
-        "بانه",
-        "دهگلان",
-        "دیواندره",
-        "بیجار"
-    ]
+    # خبرهای محلی
+    if any(normalize(w) in full_text for w in LOCAL_WORDS):
+        if any(normalize(w) in full_text for w in ACTION_WORDS):
+            if "کامیاران" in full_text:
+                return "📍 اطلاعیه‌های کامیاران", 110
 
-    if any(normalize(w) in full_text for w in local_words):
-        return "📍 اخبار کامیاران و کردستان", 100
+            return "📍 اخبار و اطلاعیه‌های کردستان", 95
+
+        # خبر محلی بدون اقدام مشخص فقط در منابع رسمی
+        if official:
+            return "📍 اخبار رسمی کردستان", 75
 
     # ثبت نام و آزمون
     exam_words = [
-        "ثبت نام آزمون",
-        "ثبت‌نام آزمون",
-        "کارت ورود به جلسه",
-        "سازمان سنجش",
-        "آزمون استخدامی",
-        "کنکور",
-        "تمدید مهلت ثبت نام",
-        "اعلام نتایج آزمون",
-        "پذیرش دانشجو",
-        "آزمون سراسری"
+        "ثبت نام آزمون", "ثبت نام کنکور",
+        "کارت ورود به جلسه", "سازمان سنجش",
+        "آزمون استخدامی", "کنکور",
+        "تمدید مهلت ثبت نام", "اعلام نتایج آزمون",
+        "پذیرش دانشجو", "آزمون سراسری",
+        "کارشناسی ارشد", "دانشگاه فرهنگیان"
     ]
 
     if any(normalize(w) in full_text for w in exam_words):
-        return "🎓 ثبت‌نام و آزمون", 80
+        return "🎓 ثبت‌نام و آزمون", 90
 
     # استخدام
     job_words = [
-        "فراخوان استخدام",
-        "جذب نیرو",
-        "آگهی استخدام",
-        "استخدام دولتی",
+        "فراخوان استخدام", "جذب نیرو",
+        "آگهی استخدام", "استخدام دولتی",
         "استخدام دستگاه های اجرایی",
         "آزمون استخدامی"
     ]
 
     if any(normalize(w) in full_text for w in job_words):
-        return "💼 استخدام و فرصت شغلی", 75
+        return "💼 استخدام و فرصت شغلی", 85
 
-    # خدمات الکترونیکی و دولتی
+    # سامانه‌های دولتی
     service_words = [
         "پنجره ملی خدمات دولت",
-        "سامانه ثنا",
-        "عدل ایران",
+        "سامانه ثنا", "عدل ایران",
         "خدمات الکترونیکی",
         "سامانه ثبت احوال",
         "سامانه مودیان",
         "سامانه سخا",
         "ابلاغیه الکترونیکی",
         "خدمات غیرحضوری",
-        "سامانه اینترنتی",
-        "درگاه ملی خدمات"
+        "درگاه ملی خدمات",
+        "سامانه جامع"
     ]
 
     if any(normalize(w) in full_text for w in service_words):
-        return "💻 خدمات الکترونیکی و دولتی", 70
+        return "💻 خدمات الکترونیکی و دولتی", 80
 
     # ثبت شرکت و تعاونی
     company_words = [
-        "ثبت شرکت",
-        "شرکت سهامی خاص",
-        "مسئولیت محدود",
-        "شرکت تعاونی",
-        "ثبت تعاونی",
-        "اتاق تعاون",
-        "سامانه جامع تعاون",
-        "تاسیس شرکت"
+        "ثبت شرکت", "شرکت سهامی خاص",
+        "مسئولیت محدود", "شرکت تعاونی",
+        "ثبت تعاونی", "اتاق تعاون",
+        "سامانه جامع تعاون", "تاسیس شرکت"
     ]
 
     if any(normalize(w) in full_text for w in company_words):
-        return "🏢 ثبت شرکت و تعاونی", 70
+        return "🏢 ثبت شرکت و تعاونی", 75
 
-    # بیمه و خدمات درمانی
+    # بیمه
     insurance_words = [
-        "بیمه سلامت",
-        "خدمات بیمه ای",
-        "خدمات بیمه‌ای",
+        "بیمه سلامت", "خدمات بیمه ای",
         "بیمه تامین اجتماعی",
-        "بیمه تأمین اجتماعی",
-        "نسخه الکترونیک",
-        "دفترچه بیمه",
-        "پوشش بیمه ای",
-        "پوشش بیمه‌ای",
-        "درمان بیمه شدگان"
+        "نسخه الکترونیک", "دفترچه بیمه",
+        "پوشش بیمه ای", "درمان بیمه شدگان"
     ]
 
     if any(normalize(w) in full_text for w in insurance_words):
-        return "🩺 بیمه و خدمات درمانی", 60
+        return "🩺 بیمه و خدمات درمانی", 70
 
     return None, 0
+
+
+def is_recent(date_string):
+    if not date_string:
+        return True
+
+    try:
+        date = datetime.fromisoformat(
+            date_string.replace("Z", "+00:00")
+        )
+
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+
+        return (
+            datetime.now(timezone.utc) - date
+            <= timedelta(days=MAX_AGE_DAYS)
+        )
+
+    except Exception:
+        return True
 
 
 def get_feed(url):
@@ -275,7 +315,6 @@ def get_feed(url):
         )
 
         response.raise_for_status()
-
         return feedparser.parse(response.content)
 
     except Exception as error:
@@ -283,21 +322,28 @@ def get_feed(url):
         return None
 
 
-def add_item(news, item):
-    title = clean_text(item.get("title", ""))
-    link = item.get("link", "")
-    summary = clean_text(item.get("summary", ""))
+def add_item(news, item, source="منبع خبری",
+             official=False, source_type="news"):
 
-    if not title or not link:
+    title = clean_text(item.get("title", ""))
+    summary = clean_text(item.get("summary", ""))
+    link = item.get("link", "")
+
+    if not title:
         return
 
-    category, score = classify(title, summary)
+    if not is_recent(item.get("published", "")):
+        return
+
+    category, score = classify(
+        title, summary, official
+    )
 
     if category is None:
         return
 
     item_id = hashlib.sha256(
-        link.encode("utf-8")
+        (link or title).encode("utf-8")
     ).hexdigest()
 
     if item_id not in news:
@@ -305,24 +351,16 @@ def add_item(news, item):
             "title": title,
             "summary": summary,
             "category": category,
-            "score": score
+            "score": score,
+            "source": source,
+            "official": official,
+            "source_type": source_type
         }
 
 
-def get_news():
-    news = {}
-    checked_feeds = 0
+def get_google_news(news):
+    checked = 0
 
-    # دریافت اخبار ایرنا
-    irna = get_feed("https://www.irna.ir/rss")
-
-    if irna:
-        checked_feeds += 1
-
-        for item in irna.entries:
-            add_item(news, item)
-
-    # جست‌وجوی موضوعی گوگل نیوز
     for query in SEARCHES:
         url = (
             "https://news.google.com/rss/search?q="
@@ -335,14 +373,138 @@ def get_news():
         if not feed:
             continue
 
-        checked_feeds += 1
+        checked += 1
 
         for item in feed.entries:
-            add_item(news, item)
+            add_item(
+                news,
+                item,
+                source="جست‌وجوی خبری",
+                official=False,
+                source_type="news"
+            )
 
         time.sleep(0.5)
 
-    print(f"تعداد منابع بررسی‌شده: {checked_feeds}")
+    return checked
+
+
+def get_telegram_posts(username):
+    url = f"https://t.me/s/{username}"
+
+    try:
+        response = requests.get(
+            url,
+            headers=HEADERS,
+            timeout=25
+        )
+
+        response.raise_for_status()
+        page = response.text
+
+        # هر پست عمومی تلگرام
+        blocks = re.findall(
+            r'<div class="tgme_widget_message_wrap.*?</div>\s*</div>',
+            page,
+            flags=re.DOTALL
+        )
+
+        results = []
+
+        for block in blocks:
+            post_match = re.search(
+                r'data-post="([^"]+)"', block
+            )
+
+            text_match = re.search(
+                r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>',
+                block,
+                flags=re.DOTALL
+            )
+
+            if not post_match or not text_match:
+                continue
+
+            post_text = clean_text(
+                text_match.group(1)
+            )
+
+            if not post_text:
+                continue
+
+            date_match = re.search(
+                r'<time[^>]*datetime="([^"]+)"',
+                block
+            )
+
+            post_date = (
+                date_match.group(1)
+                if date_match else ""
+            )
+
+            results.append({
+                "title": post_text[:180],
+                "summary": post_text,
+                "link": "https://t.me/" + post_match.group(1),
+                "published": post_date
+            })
+
+        return results
+
+    except Exception as error:
+        print(
+            f"خطا در دریافت کانال {username}: {error}"
+        )
+        return []
+
+
+def get_telegram_news(news):
+    checked = 0
+
+    for channel in TELEGRAM_SOURCES:
+        posts = get_telegram_posts(
+            channel["username"]
+        )
+
+        if posts:
+            checked += 1
+
+        for post in posts:
+            add_item(
+                news,
+                post,
+                source=channel["name"],
+                official=channel["official"],
+                source_type="telegram"
+            )
+
+        time.sleep(1)
+
+    return checked
+
+
+def get_news():
+    news = {}
+
+    irna = get_feed("https://www.irna.ir/rss")
+
+    checked = 0
+
+    if irna:
+        checked += 1
+
+        for item in irna.entries:
+            add_item(
+                news,
+                item,
+                source="خبرگزاری ایرنا",
+                official=False
+            )
+
+    checked += get_google_news(news)
+    checked += get_telegram_news(news)
+
+    print(f"تعداد منابع بررسی‌شده: {checked}")
     print(f"تعداد خبرهای مرتبط: {len(news)}")
 
     return sorted(
@@ -353,7 +515,10 @@ def get_news():
 
 
 def send_message(message):
-    url = f"https://botapi.rubika.ir/v3/{TOKEN}/sendMessage"
+    url = (
+        f"https://botapi.rubika.ir/v3/"
+        f"{TOKEN}/sendMessage"
+    )
 
     response = requests.post(
         url,
@@ -374,11 +539,18 @@ def send_message(message):
 
 def make_message(item):
     title = item["title"]
-    summary = item["summary"][:350]
+    summary = item["summary"][:400]
     category = item["category"]
 
-    if summary and len(item["summary"]) > 350:
+    if len(item["summary"]) > 400:
         summary += "..."
+
+    source = item["source"]
+
+    if item["official"]:
+        source_status = "منبع رسمی"
+    else:
+        source_status = "منبع خبری؛ نیازمند بررسی"
 
     message = (
         "🖤🟨 KT | KAFINET TRAFFIC\n"
@@ -387,10 +559,12 @@ def make_message(item):
         f"🔸 {title}\n\n"
     )
 
-    if summary:
+    if summary and normalize(summary) != normalize(title):
         message += f"{summary}\n\n"
 
     message += (
+        f"📌 منبع: {source}\n"
+        f"🔎 وضعیت منبع: {source_status}\n\n"
         "━━━━━━━━━━━━━━━━━━\n"
         "🟨 کافینت ترافیک کامیاران\n"
         "همیشه در خدمت شما هستیم"
@@ -417,10 +591,8 @@ def main():
             skipped += 1
             continue
 
-        message = make_message(item)
-
         try:
-            send_message(message)
+            send_message(make_message(item))
 
             published.add(item_id)
             old_titles.append(item["title"])
@@ -444,7 +616,10 @@ def main():
         time.sleep(1)
 
     print(f"تعداد خبرهای ارسال‌شده: {sent}")
-    print(f"تعداد خبرهای تکراری یا قبلاً منتشرشده: {skipped}")
+    print(
+        "تعداد خبرهای تکراری یا قبلاً منتشرشده: "
+        f"{skipped}"
+    )
 
 
 if __name__ == "__main__":
